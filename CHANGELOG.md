@@ -8,6 +8,12 @@ that heading into the version number and date.
 
 ### English
 
+### 中文
+
+## 0.1.52 — 2026-12-02
+
+### English
+
 - Adjusted the ShibaPost application and installer icons with a larger, tighter-cropped Shiba icon for better visibility on the taskbar, desktop, and tray.
 
 ### 中文
