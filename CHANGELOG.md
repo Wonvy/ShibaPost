@@ -8,7 +8,11 @@ that heading into the version number and date.
 
 ### English
 
+- Adjusted the ShibaPost application and installer icons with a larger, tighter-cropped Shiba icon for better visibility on the taskbar, desktop, and tray.
+
 ### 中文
+
+- 优化 ShibaPost 应用图标与安装包图标的构图与占比，缩小外围留白，提升任务栏、桌面与托盘上的显示清晰度。
 
 ## 0.1.51 — 2026-12-02
 
