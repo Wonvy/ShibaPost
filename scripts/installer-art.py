@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 """安装包的图片和图标：Windows 安装程序（NSIS、MSI）的侧边图、页眉图，以及安装程序图标。
 
-不依赖任何图形库：用距离场画圆角矩形、圆头线段和圆，4×4 超采样抗锯齿，
-直接写出 BMP（安装程序要求 24 位 BMP）、PNG 和 ICO。
+基于 src-tauri/app-icon.png 生成 24 位 RGB BMP（NSIS/WiX 仅支持 24 位 BMP）。
+默认只生成四张安装界面配图；传入 `--ico` 时才会按当前应用图标重新生成 `setup.ico`。
 
-    python3 scripts/installer-art.py
-
-输出到 src-tauri/installer/。改了颜色或图形就重新跑一遍，把生成的文件一起提交。
+    py scripts/installer-art.py
+    py scripts/installer-art.py --ico
 """
 
+import argparse
 import math
 import os
-import struct
-import zlib
+from PIL import Image, ImageDraw, ImageFilter
 
-OUT = os.path.join(os.path.dirname(__file__), "..", "src-tauri", "installer")
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+ICON_SRC = os.path.join(ROOT, "src-tauri", "app-icon.png")
+OUT = os.path.join(ROOT, "src-tauri", "installer")
 SS = 4  # 超采样倍数
 
-# 和应用图标（src-tauri/app-icon.svg）一样的紫色
-TOP = (0xA2, 0x5B, 0xFF)
-BOTTOM = (0x6A, 0x1F, 0xE0)
+# 与柴犬暖橙色应用图标呼应的配色
+TOP = (0xFF, 0xA7, 0x3B)
+BOTTOM = (0xDC, 0x5C, 0x14)
 WHITE = (255, 255, 255)
 
 
@@ -28,256 +29,158 @@ def lerp(a, b, t):
 
 
 def mix(c1, c2, t):
-    return tuple(lerp(x, y, t) for x, y in zip(c1, c2))
+    return tuple(round(lerp(x, y, t)) for x, y in zip(c1, c2))
 
 
-class Canvas:
-    """RGB 画布，坐标以最终像素为单位，内部按 SS 倍超采样。"""
-
-    def __init__(self, w, h, fill=WHITE):
-        self.w, self.h = w, h
-        self.W, self.H = w * SS, h * SS
-        self.px = [list(fill) for _ in range(self.W * self.H)]
-
-    def gradient(self, c1, c2, x0=0.15, y0=0.0, x1=0.85, y1=1.0, glow=None):
-        """斜向渐变铺满画布；glow=(cx, cy, r, alpha) 在左上角加一层柔光。"""
-        dx, dy = (x1 - x0) * self.W, (y1 - y0) * self.H
-        length = dx * dx + dy * dy
-        for j in range(self.H):
-            for i in range(self.W):
-                t = ((i - x0 * self.W) * dx + (j - y0 * self.H) * dy) / length
-                c = mix(c1, c2, min(1, max(0, t)))
-                if glow:
-                    gx, gy, gr, ga = glow
-                    d = math.hypot(i / self.W - gx, j / self.H - gy) / gr
-                    a = ga * max(0.0, 1 - d / 0.6) if d < 0.6 else 0
-                    c = mix(c, WHITE, a)
-                self.px[j * self.W + i] = list(c)
-
-    def shape(self, sdf, bbox, color, alpha=1.0):
-        """用距离函数画一个形状：sdf(x, y) < 0 在里面。bbox 是最终像素的 (x0, y0, x1, y1)。"""
-        x0, y0, x1, y1 = bbox
-        for j in range(max(0, int(y0 * SS) - 2), min(self.H, int(math.ceil(y1 * SS)) + 2)):
-            for i in range(max(0, int(x0 * SS) - 2), min(self.W, int(math.ceil(x1 * SS)) + 2)):
-                x, y = (i + 0.5) / SS, (j + 0.5) / SS
-                d = sdf(x, y)
-                # 边缘半个超采样像素的软过渡
-                cover = min(1.0, max(0.0, 0.5 - d * SS))
-                if cover <= 0:
-                    continue
-                p = self.px[j * self.W + i]
-                a = cover * alpha
-                for k in range(3):
-                    p[k] = p[k] + (color[k] - p[k]) * a
-
-    def rounded_rect(self, x, y, w, h, r, color, alpha=1.0):
-        cx, cy, hx, hy = x + w / 2, y + h / 2, w / 2, h / 2
-
-        def sdf(px, py):
-            qx, qy = abs(px - cx) - (hx - r), abs(py - cy) - (hy - r)
-            return math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r
-
-        self.shape(sdf, (x, y, x + w, y + h), color, alpha)
-
-    def gradient_rounded_rect(self, x, y, w, h, r, c1, c2):
-        """圆角矩形里面填斜向渐变（应用图标的底）。"""
-        steps = 24
-        for s in range(steps):
-            t0, t1 = s / steps, (s + 1) / steps
-            # 按对角线方向切成很多条，每条一个颜色；条与条之间稍微重叠，避免出现缝
-            col = mix(c1, c2, (t0 + t1) / 2)
-            cx, cy, hx, hy = x + w / 2, y + h / 2, w / 2, h / 2
-
-            def sdf(px, py, t0=t0, t1=t1):
-                qx, qy = abs(px - cx) - (hx - r), abs(py - cy) - (hy - r)
-                d = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r
-                t = ((px - x) * 0.7 + (py - y)) / (w * 0.7 + h)
-                band = max(t0 - t, t - t1 - 0.01) * (w + h)
-                return max(d, band)
-
-            self.shape(sdf, (x, y, x + w, y + h), col)
-
-    def line(self, ax, ay, bx, by, width, color, alpha=1.0):
-        r = width / 2
-        vx, vy = bx - ax, by - ay
-        ll = vx * vx + vy * vy
-
-        def sdf(px, py):
-            t = 0 if ll == 0 else min(1, max(0, ((px - ax) * vx + (py - ay) * vy) / ll))
-            return math.hypot(px - (ax + vx * t), py - (ay + vy * t)) - r
-
-        self.shape(sdf, (min(ax, bx) - r, min(ay, by) - r, max(ax, bx) + r, max(ay, by) + r), color, alpha)
-
-    def circle(self, cx, cy, r, color, alpha=1.0):
-        self.shape(lambda px, py: math.hypot(px - cx, py - cy) - r, (cx - r, cy - r, cx + r, cy + r), color, alpha)
-
-    def pixels(self):
-        """缩小到最终尺寸（盒式滤波），返回一行行的 RGB 元组。"""
-        rows = []
-        n = SS * SS
-        for y in range(self.h):
-            row = []
-            for x in range(self.w):
-                r = g = b = 0.0
-                for j in range(SS):
-                    base = (y * SS + j) * self.W + x * SS
-                    for i in range(SS):
-                        p = self.px[base + i]
-                        r += p[0]
-                        g += p[1]
-                        b += p[2]
-                row.append((round(r / n), round(g / n), round(b / n)))
-            rows.append(row)
-        return rows
+def load_trimmed_icon():
+    """读取应用图标并按有效透明边界裁剪，避免外围透明留白导致缩放后偏小。"""
+    im = Image.open(ICON_SRC).convert("RGBA")
+    alpha = im.split()[3]
+    bbox = alpha.point(lambda a: 255 if a >= 8 else 0).getbbox()
+    return im.crop(bbox) if bbox else im
 
 
-def logo(c, x, y, size, inverted=False):
-    """应用图标：紫色圆角方块里三条白线。inverted 时是白底紫线（放在紫色背景上）。"""
-    r = size * 186 / 824
-    if inverted:
-        c.rounded_rect(x, y, size, size, r, WHITE)
-        line_color = BOTTOM
-    else:
-        c.gradient_rounded_rect(x, y, size, size, r, TOP, BOTTOM)
-        line_color = WHITE
-    s = size / 824
-    w = 66 * s
-    for (y0, x1, a) in ((388, 706, 1.0), (512, 602, 0.8), (636, 486, 0.55)):
-        c.line(x + (318 - 100) * s, y + (y0 - 100) * s, x + (x1 - 100) * s, y + (y0 - 100) * s, w, line_color, a)
+def fit_icon(icon_rgba, box_size, padding_ratio=0.0):
+    """把裁剪后的图标等比居中放进 box_size×box_size 的透明画布。"""
+    pad = box_size * padding_ratio
+    avail = max(1, round(box_size - 2 * pad))
+    w, h = icon_rgba.size
+    scale = min(avail / w, avail / h)
+    nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
+    resized = icon_rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (box_size, box_size), (0, 0, 0, 0))
+    canvas.paste(resized, ((box_size - nw) // 2, (box_size - nh) // 2), resized)
+    return canvas
 
 
-# ------------------------------------------------------------------ 文件格式
+def gradient_bg(w, h, c1=TOP, c2=BOTTOM, glow=(0.2, 0.05, 1.0, 0.32)):
+    """生成斜向渐变背景，左上角叠加一层柔光。"""
+    img = Image.new("RGBA", (w, h), (*c1, 255))
+    px = img.load()
+    x0, y0, x1, y1 = 0.15 * w, 0.0, 0.85 * w, float(h)
+    dx, dy = x1 - x0, y1 - y0
+    length = dx * dx + dy * dy
+    gx, gy, gr, ga = glow
+    for j in range(h):
+        for i in range(w):
+            t = min(1.0, max(0.0, ((i - x0) * dx + (j - y0) * dy) / length))
+            c = mix(c1, c2, t)
+            d = math.hypot(i / w - gx, j / h - gy) / gr
+            if d < 0.6:
+                a = ga * max(0.0, 1.0 - d / 0.6)
+                c = mix(c, WHITE, a)
+            px[i, j] = (*c, 255)
+    return img
 
 
-def write_bmp(path, rows):
-    h, w = len(rows), len(rows[0])
-    pad = (4 - (w * 3) % 4) % 4
-    data = bytearray()
-    for row in reversed(rows):  # BMP 从下往上存
-        for (r, g, b) in row:
-            data += bytes((b, g, r))
-        data += b"\0" * pad
-    header = struct.pack("<2sIHHI", b"BM", 54 + len(data), 0, 0, 54)
-    info = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(data), 2835, 2835, 0, 0)
-    with open(path, "wb") as f:
-        f.write(header + info + data)
+def draw_rounded_lines(canvas, lines):
+    """按 SS 倍超采样抗锯齿绘制圆头横线：lines = [(x0, x1, y, width, color, alpha), ...]。"""
+    w, h = canvas.size
+    overlay = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    for x0, x1, y, width, color, alpha in lines:
+        r = (width * SS) / 2
+        fill = (*color, round(255 * alpha))
+        lx0, lx1, ly = x0 * SS, x1 * SS, y * SS
+        draw.rectangle([lx0, ly - r, lx1, ly + r], fill=fill)
+        draw.ellipse([lx0 - r, ly - r, lx0 + r, ly + r], fill=fill)
+        draw.ellipse([lx1 - r, ly - r, lx1 + r, ly + r], fill=fill)
+    down = overlay.resize((w, h), Image.Resampling.LANCZOS)
+    return Image.alpha_composite(canvas, down)
 
 
-def png_bytes(rows, alpha_rows=None):
-    h, w = len(rows), len(rows[0])
-    raw = bytearray()
-    for y, row in enumerate(rows):
-        raw.append(0)
-        for x, (r, g, b) in enumerate(row):
-            raw += bytes((r, g, b, alpha_rows[y][x] if alpha_rows else 255))
+def build_side_panel(w, h, icon_rgba):
+    """暖橙渐变的侧边图：上方居中白色圆角卡片内嵌图标，下方三条白色装饰线。"""
+    bg = gradient_bg(w, h)
+    size = min(w * 0.50, 88)
+    lx, ly = (w - size) / 2, h * 0.22
+    radius = size * 0.23
 
-    def chunk(tag, body):
-        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+    # 柔和阴影 + 白色圆角卡片（超采样绘制后缩小）
+    card = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(card)
+    shadow = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shadow)
+    sdraw.rounded_rectangle(
+        [lx * SS, (ly + 4) * SS, (lx + size) * SS, (ly + size + 4) * SS],
+        radius=radius * SS,
+        fill=(110, 35, 0, 95),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=5 * SS))
+    card = Image.alpha_composite(card, shadow)
+    draw = ImageDraw.Draw(card)
+    draw.rounded_rectangle(
+        [lx * SS, ly * SS, (lx + size) * SS, (ly + size) * SS],
+        radius=radius * SS,
+        fill=(*WHITE, 255),
+    )
+    card_small = card.resize((w, h), Image.Resampling.LANCZOS)
+    bg = Image.alpha_composite(bg, card_small)
 
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    # 卡片内嵌入新图标
+    icon_box = max(1, round(size * 0.80))
+    fitted = fit_icon(icon_rgba, icon_box, padding_ratio=0.02)
+    ix = round(lx + (size - icon_box) / 2)
+    iy = round(ly + (size - icon_box) / 2)
+    bg.paste(fitted, (ix, iy), fitted)
 
-
-def write_ico(path, images):
-    """images: [(size, png bytes)]，ICO 里直接放 PNG（Vista 以后都支持）。"""
-    head = struct.pack("<HHH", 0, 1, len(images))
-    entries, blobs = b"", b""
-    offset = 6 + 16 * len(images)
-    for size, data in images:
-        dim = 0 if size >= 256 else size
-        entries += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(data), offset)
-        blobs += data
-        offset += len(data)
-    with open(path, "wb") as f:
-        f.write(head + entries + blobs)
-
-
-# ------------------------------------------------------------------ 图
-
-
-def side_panel(c, w, h):
-    """紫色渐变的侧边图：中间偏上一个白底图标，下面三条淡淡的线呼应图标。"""
-    c.gradient(TOP, BOTTOM, glow=(0.2, 0.05, 1.0, 0.35))
-    size = min(w * 0.46, 84)
-    lx, ly = (w - size) / 2, h * 0.24
-    # 图标下的柔和阴影
-    for k in range(6):
-        c.rounded_rect(lx - k + 1, ly + 4 - k + 1 + 2, size + 2 * k - 2, size + 2 * k - 2, size * 0.23 + k, BOTTOM, 0.06)
-    logo(c, lx, ly, size, inverted=True)
-    y = ly + size + h * 0.13
-    for i, (frac, a) in enumerate(((0.62, 0.30), (0.46, 0.22), (0.30, 0.15))):
+    # 下方三条装饰线
+    y_start = ly + size + h * 0.13
+    lines = []
+    for i, (frac, alpha) in enumerate(((0.62, 0.34), (0.46, 0.24), (0.30, 0.16))):
         lw = w * frac
-        c.line((w - lw) / 2, y + i * 14, (w + lw) / 2, y + i * 14, 5, WHITE, a)
+        lines.append(((w - lw) / 2, (w + lw) / 2, y_start + i * 14, 5.0, WHITE, alpha))
+    bg = draw_rounded_lines(bg, lines)
+    return bg.convert("RGB")
 
 
-def header(c, w, h, logo_size):
-    """白底页眉：图标靠右，左边是三条淡紫色的线。"""
+def build_header(w, h, logo_size, icon_rgba):
+    """白底页眉/横幅：右侧放置图标，左侧是三条淡暖橙色装饰线。"""
+    canvas = Image.new("RGBA", (w, h), (*WHITE, 255))
     pad = (h - logo_size) / 2
-    logo(c, w - logo_size - pad, pad, logo_size)
+    fitted = fit_icon(icon_rgba, logo_size, padding_ratio=0.02)
+    ix = round(w - logo_size - pad)
+    iy = round(pad)
+    canvas.paste(fitted, (ix, iy), fitted)
+
     y0 = h / 2 - 9
-    for i, (frac, a) in enumerate(((0.42, 0.18), (0.30, 0.13), (0.18, 0.09))):
+    lines = []
+    for i, (frac, alpha) in enumerate(((0.42, 0.24), (0.30, 0.17), (0.18, 0.11))):
         lw = (w - logo_size - pad * 3) * frac / 0.42
-        c.line(w - logo_size - pad * 2 - lw, y0 + i * 9, w - logo_size - pad * 2, y0 + i * 9, 3.2, BOTTOM, a)
+        x1 = w - logo_size - pad * 2
+        lines.append((x1 - lw, x1, y0 + i * 9, 3.2, BOTTOM, alpha))
+    canvas = draw_rounded_lines(canvas, lines)
+    return canvas.convert("RGB")
 
 
-def setup_icon(size):
-    """安装程序图标：应用图标右下角加一个带向下箭头的白色圆形角标。透明背景。"""
-    c = Canvas(size, size, fill=(0, 0, 0))
-    mask = Canvas(size, size, fill=(0, 0, 0))
-    m = size * 100 / 1024
-    body = size - 2 * m
-    logo(c, m, m, body)
-    logo_mask(mask, m, m, body)
-    # 角标
-    br = size * 0.24
-    bx, by = size - br - size * 0.02, size - br - size * 0.02
-    c.circle(bx, by, br, WHITE)
-    mask.circle(bx, by, br, WHITE)
-    c.circle(bx, by, br * 0.8, mix(TOP, BOTTOM, 0.6))
-    stroke = max(1.2, size * 0.045)
-    c.line(bx, by - br * 0.42, bx, by + br * 0.36, stroke, WHITE)
-    c.line(bx - br * 0.36, by + br * 0.02, bx, by + br * 0.38, stroke, WHITE)
-    c.line(bx + br * 0.36, by + br * 0.02, bx, by + br * 0.38, stroke, WHITE)
-    rows = c.pixels()
-    alpha = [[p[0] for p in row] for row in mask.pixels()]
-    # 半透明的边缘：把颜色从黑底里「解」出来，免得边上发黑
-    fixed = []
-    for row, arow in zip(rows, alpha):
-        fixed.append([tuple(min(255, round(v * 255 / a)) if a else 0 for v in px) for px, a in zip(row, arow)])
-    return png_bytes(fixed, alpha)
-
-
-def logo_mask(c, x, y, size):
-    c.rounded_rect(x, y, size, size, size * 186 / 824, WHITE)
+def build_setup_ico(path, icon_rgba):
+    """可选：从 app-icon.png 重新生成多尺寸 setup.ico。"""
+    sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+    base = fit_icon(icon_rgba, 512, padding_ratio=0.06)
+    base.save(path, format="ICO", sizes=sizes)
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Generate ShibaPost Windows installer images.")
+    parser.add_argument("--ico", action="store_true", help="Also regenerate setup.ico from app-icon.png")
+    args = parser.parse_args()
+
     os.makedirs(OUT, exist_ok=True)
+    icon_rgba = load_trimmed_icon()
 
     # NSIS：欢迎页和完成页的侧边图 164×314，页眉 150×57
-    c = Canvas(164, 314)
-    side_panel(c, 164, 314)
-    write_bmp(os.path.join(OUT, "nsis-sidebar.bmp"), c.pixels())
+    build_side_panel(164, 314, icon_rgba).save(os.path.join(OUT, "nsis-sidebar.bmp"), format="BMP")
+    build_header(150, 57, 44, icon_rgba).save(os.path.join(OUT, "nsis-header.bmp"), format="BMP")
 
-    c = Canvas(150, 57)
-    header(c, 150, 57, 38)
-    write_bmp(os.path.join(OUT, "nsis-header.bmp"), c.pixels())
+    # MSI：横幅 493×58，对话框背景 493×312（左侧 164 宽暖橙区域，右侧纯白留给文字）
+    build_header(493, 58, 44, icon_rgba).save(os.path.join(OUT, "msi-banner.bmp"), format="BMP")
+    dialog = Image.new("RGB", (493, 312), WHITE)
+    dialog.paste(build_side_panel(164, 312, icon_rgba), (0, 0))
+    dialog.save(os.path.join(OUT, "msi-dialog.bmp"), format="BMP")
 
-    # MSI：横幅 493×58，对话框背景 493×312（左边 164 宽的紫色区域，其余白色留给文字）
-    c = Canvas(493, 58)
-    header(c, 493, 58, 40)
-    write_bmp(os.path.join(OUT, "msi-banner.bmp"), c.pixels())
+    if args.ico:
+        build_setup_ico(os.path.join(OUT, "setup.ico"), icon_rgba)
 
-    c = Canvas(493, 312)
-    side = Canvas(164, 312)
-    side_panel(side, 164, 312)
-    for j in range(c.H):
-        for i in range(side.W):
-            c.px[j * c.W + i] = side.px[j * side.W + i]
-    write_bmp(os.path.join(OUT, "msi-dialog.bmp"), c.pixels())
-
-    # 安装程序图标
-    write_ico(os.path.join(OUT, "setup.ico"), [(s, setup_icon(s)) for s in (16, 24, 32, 48, 64, 128, 256)])
     print("written to", os.path.normpath(OUT))
 
 

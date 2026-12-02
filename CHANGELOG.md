@@ -8,7 +8,11 @@ that heading into the version number and date.
 
 ### English
 
+- Updated the ShibaPost application icon, web/in-app logo, and Windows installer icon and graphics to the new ShibaPost branding.
+
 ### 中文
+
+- 更新 ShibaPost 应用图标、界面及网页图标，以及 Windows 安装程序图标与安装界面配图。
 
 ## 0.1.50 — 2026-11-28
 
