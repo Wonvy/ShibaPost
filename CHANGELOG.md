@@ -8,6 +8,12 @@ that heading into the version number and date.
 
 ### English
 
+### 中文
+
+## 0.1.51 — 2026-12-02
+
+### English
+
 - Updated the ShibaPost application icon, web/in-app logo, and Windows installer icon and graphics to the new ShibaPost branding.
 
 ### 中文
