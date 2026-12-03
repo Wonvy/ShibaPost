@@ -8,7 +8,11 @@ that heading into the version number and date.
 
 ### English
 
+- Fixed macOS and Linux Clippy build warnings in tray window recreation and speech catalog checks.
+
 ### 中文
+
+- 修复 macOS 和 Linux 上托盘重建窗口与语音模型目录检查触发的 Clippy 编译警告。
 
 ## 0.1.52 — 2026-12-02
 
