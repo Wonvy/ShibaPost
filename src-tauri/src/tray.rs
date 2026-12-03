@@ -145,7 +145,7 @@ fn recreate_main<R: Runtime>(app: &AppHandle<R>) -> Option<Window<R>> {
         };
     #[cfg(target_os = "windows")]
     let _ = window.set_decorations(false);
-    app.get_window("main")
+    Some(window.as_ref().window())
 }
 
 /// 建托盘图标。菜单文字先用英文，界面加载后换成界面语言。

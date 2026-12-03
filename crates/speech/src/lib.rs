@@ -276,11 +276,11 @@ impl Speech {
         if self.catalog_urls.is_empty() || self.refreshed.load(Ordering::Relaxed) {
             return false;
         }
-        !std::fs::metadata(self.root.join(CATALOG_FILE))
+        std::fs::metadata(self.root.join(CATALOG_FILE))
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| SystemTime::now().duration_since(t).ok())
-            .is_some_and(|age| age < CATALOG_MAX_AGE)
+            .is_none_or(|age| age >= CATALOG_MAX_AGE)
     }
 
     /// 联网更新模型目录。拿到了比手上更新的返回 `true`。联不上、读不懂都没关系，接着用手上的。
