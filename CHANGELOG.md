@@ -8,6 +8,12 @@ that heading into the version number and date.
 
 ### English
 
+### 中文
+
+## 0.1.53 — 2026-12-03
+
+### English
+
 - Fixed macOS and Linux Clippy build warnings in tray window recreation and speech catalog checks.
 
 ### 中文
